@@ -13,19 +13,14 @@ const MAX_APIFY_LOOKBACK_MS = 45 * 60 * 1000;
 const INITIAL_APIFY_BACKFILL_MS = 24 * 60 * 60 * 1000;
 const APIFY_LAG_MS = 60 * 1000;
 
+/** Automatic searches run 06:00–23:00 Israel time, every day. */
 function isIsraelActivityWindow(now = new Date()) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Jerusalem',
-      weekday: 'short',
-      hour: '2-digit',
-      hour12: false,
-    }).formatToParts(now).map((part) => [part.type, part.value]),
-  );
-  const day = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[parts.weekday] ?? 6;
-  const hour = Number(parts.hour) % 24;
-  return (day <= 4 && hour >= 7 && hour < 23) || (day >= 5 && hour >= 7 && hour < 16);
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(now)) % 24;
+  return hour >= 6 && hour < 23;
 }
+
+/** "Search now" from the site arrives as workflow_dispatch and always searches. */
+const MANUAL_RUN = ['push', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME ?? '');
 
 async function loadJson(file, fallback) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return fallback; }
@@ -181,7 +176,7 @@ async function collectKeywordWatches(watches, token) {
   const untilMs = now - APIFY_LAG_MS;
   const savedEnd = Date.parse(state.apifyWindowEnd || '');
   const forceBackfill = process.env.GITHUB_EVENT_NAME === 'push';
-  if (!forceBackfill && Number.isFinite(savedEnd) && untilMs - savedEnd < MIN_APIFY_WINDOW_MS) {
+  if (!forceBackfill && !MANUAL_RUN && Number.isFinite(savedEnd) && untilMs - savedEnd < MIN_APIFY_WINDOW_MS) {
     return { results: [], windowEnd: null, skipped: true, errors: [] };
   }
   const sinceMs = forceBackfill
@@ -225,7 +220,7 @@ async function collectKeywordWatches(watches, token) {
 }
 
 async function main() {
-  if (!isIsraelActivityWindow() && process.env.GITHUB_EVENT_NAME !== 'push') {
+  if (!isIsraelActivityWindow() && !MANUAL_RUN) {
     console.log('Outside Israel activity window; Netlify sync skipped.');
     return;
   }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, KeyRound, LogIn, MessageCircle, RefreshCw, Send, Trash2 } from "lucide-react";
+import { Check, GitBranch, KeyRound, LogIn, MessageCircle, RefreshCw, Send, Trash2 } from "lucide-react";
 import type { AllSettings } from "./types";
 import { dateIL, request, timeIL } from "./util";
 
@@ -58,6 +58,11 @@ function useSection(setSettings: (value: AllSettings) => void) {
   return { busy, message, run };
 }
 
+/** An English name inside Hebrew text, kept in its own direction. */
+function En({ children }: { children: React.ReactNode }) {
+  return <b><bdi dir="ltr">{children}</bdi></b>;
+}
+
 function Note({ message }: { message: Message }) {
   if (!message) return null;
   return <div className={message.kind === "ok" ? "notice inline" : "error-banner inline"}>{message.text}</div>;
@@ -79,6 +84,7 @@ export function Settings() {
   return (
     <div className="settings-stack">
       <Passwords settings={settings} setSettings={setSettings} />
+      <Github settings={settings} setSettings={setSettings} />
       <Telegram settings={settings} setSettings={setSettings} />
       <Facebook settings={settings} setSettings={setSettings} />
       <Apify settings={settings} setSettings={setSettings} />
@@ -150,6 +156,66 @@ function Passwords({ settings, setSettings }: SectionProps) {
   );
 }
 
+function Github({ settings, setSettings }: SectionProps) {
+  const { busy, message, run } = useSection(setSettings);
+  const [token, setToken] = useState("");
+  const g = settings.github;
+  const lastX = g.lastDispatch.x?.at;
+  const lastFb = g.lastDispatch.facebook?.at;
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (await run("saveGithubToken", { token }, "הטוקן נבדק ונשמר. מעכשיו החיפושים יופעלו בזמן, והכפתור \"חפש עכשיו\" פעיל.")) setToken("");
+  }
+
+  return (
+    <section className="manage-card settings-card">
+      <div className="manage-head"><div><h2>חיבור ל-GitHub</h2><p>מאפשר את הכפתור "חפש עכשיו", ומפעיל את החיפושים בזמן. בלי החיבור, GitHub מריץ אותם לפי לוח הזמנים שלו, שלעתים מתעכב.</p></div></div>
+      <div className="settings-body">
+        <div className="settings-status">
+          <div>
+            <span>מצב</span>
+            <b className={g.configured ? "ok-text" : ""}>{g.configured ? <>מחובר{g.login ? <> · <bdi dir="ltr">{g.login}</bdi></> : null}</> : "לא מחובר"}</b>
+            {g.configured && g.updatedAt ? <small>טוקן שמסתיים ב-<bdi dir="ltr">{g.last4}</bdi> · עודכן {stamp(g.updatedAt)}</small> : null}
+          </div>
+          <div>
+            <span>חיפוש אחרון שהופעל מהאתר</span>
+            <b>{lastX || lastFb ? [lastX ? `טוויטר ${timeIL(lastX)}` : "", lastFb ? `פייסבוק ${timeIL(lastFb)}` : ""].filter(Boolean).join(" · ") : "עדיין לא"}</b>
+            {g.lastError ? <small className="danger">{g.lastError}</small> : null}
+          </div>
+        </div>
+
+        <ol className="steps">
+          <li>ב-GitHub נכנסים ל-<En>Settings</En> של החשבון (התמונה למעלה), ואז <En>Developer settings</En> ← <En>Personal access tokens</En> ← <En>Fine-grained tokens</En> ← <En>Generate new token</En>.</li>
+          <li>שם: למשל "מוניטור". תוקף (<En>Expiration</En>): הארוך ביותר שאפשר.</li>
+          <li>ב-<En>Repository access</En> בוחרים <En>Only select repositories</En> ואת המאגר <En>tweet-watcher</En>.</li>
+          <li>ב-<En>Permissions</En>, בשורה <En>Actions</En>, בוחרים <En>Read and write</En>. לא צריך שום הרשאה אחרת.</li>
+          <li>לוחצים <En>Generate token</En>, מעתיקים את הטוקן (מתחיל ב-<code><bdi dir="ltr">github_pat_</bdi></code>) ומדביקים כאן.</li>
+        </ol>
+
+        <form className="settings-form" onSubmit={save}>
+          <label htmlFor="gh-token">טוקן GitHub</label>
+          <div className="settings-row">
+            <input id="gh-token" type="password" dir="ltr" autoComplete="off" spellCheck={false}
+              placeholder="github_pat_..." value={token} onChange={(e) => setToken(e.target.value)} />
+            <button className="button brand" disabled={busy || !token.trim()}><GitBranch size={15} /> {busy ? "בודק..." : "בדיקה ושמירה"}</button>
+          </div>
+          <p className="settings-hint">הטוקן נשמר מוצפן בשרת ולא מוצג שוב. ההרשאה שלו מוגבלת להפעלת החיפושים במאגר הזה בלבד.</p>
+        </form>
+
+        {g.configured && (
+          <div className="settings-actions">
+            <button className="button ghost danger" disabled={busy} onClick={() => {
+              if (confirm("לנתק את GitHub? הכפתור \"חפש עכשיו\" יפסיק לעבוד, והחיפושים יחזרו ללוח הזמנים של GitHub.")) void run("clearGithubToken", {}, "החיבור נותק.");
+            }}><Trash2 size={15} /> ניתוק</button>
+          </div>
+        )}
+        <Note message={message} />
+      </div>
+    </section>
+  );
+}
+
 function Telegram({ settings, setSettings }: SectionProps) {
   const { busy, message, run } = useSection(setSettings);
   const [token, setToken] = useState("");
@@ -178,9 +244,9 @@ function Telegram({ settings, setSettings }: SectionProps) {
         </div>
 
         <ol className="steps">
-          <li>בטלגרם, פתח צ'אט עם <b><bdi dir="ltr">@BotFather</bdi></b>, שלח <code>/newbot</code> ובחר שם. תקבל טוקן.</li>
+          <li>בטלגרם, פתח צ'אט עם <En>@BotFather</En>, שלח <code><bdi dir="ltr">/newbot</bdi></code> ובחר שם. תקבל טוקן.</li>
           <li>הדבק את הטוקן כאן ולחץ "בדיקה ושמירה".</li>
-          <li>פתח את הבוט החדש בטלגרם, לחץ Start ושלח לו "שלום".</li>
+          <li>פתח את הבוט החדש בטלגרם, לחץ <En>Start</En> ושלח לו "שלום".</li>
           <li>חזור לכאן ולחץ "זיהוי הצ'אט שלי". תגיע הודעת אישור לטלגרם.</li>
         </ol>
 

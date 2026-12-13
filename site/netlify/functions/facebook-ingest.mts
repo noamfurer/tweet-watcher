@@ -3,7 +3,7 @@ import { ingestExternalResults, type ExternalWatchResult } from "./_shared/exter
 import { FACEBOOK_TARGET, requireGithubOidc } from "./_shared/github-oidc.mts";
 import { json, safeError } from "./_shared/http.mts";
 import { readWatches } from "./_shared/storage.mts";
-import { facebookCredentialsForWorkflow, recordFacebookRun } from "./_shared/facebook-settings.mts";
+import { facebookCredentialsForWorkflow, publicFacebookSettings, recordFacebookRun } from "./_shared/facebook-settings.mts";
 
 const MAX_FACEBOOK_WATCHES = 10;
 
@@ -18,7 +18,8 @@ export default async (request: Request, _context: Context) => {
         .slice(0, MAX_FACEBOOK_WATCHES)
         .map(({ id, query }) => ({ id, query }));
       const credentials = watches.length ? await facebookCredentialsForWorkflow() : null;
-      return json({ watches, credentials });
+      const lastRunAt = (await publicFacebookSettings()).lastRun?.at ?? null;
+      return json({ watches, credentials, lastRunAt });
     }
     if (request.method === "POST") {
       const body = await request.json().catch(() => ({})) as {

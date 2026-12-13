@@ -36,6 +36,16 @@ import {
   saveFacebookCredentials,
 } from "./_shared/facebook-settings.mts";
 import { passwordInfo, setForerPassword, setNoamPassword } from "./_shared/users.mts";
+import {
+  cleanGithubToken,
+  clearGithubToken,
+  dispatchWorkflow,
+  hasGithubToken,
+  lastDispatch,
+  MANUAL_COOLDOWN_MS,
+  publicGithubSettings,
+  saveGithubToken,
+} from "./_shared/github-dispatch.mts";
 
 type Payload = Record<string, unknown>;
 
@@ -79,13 +89,14 @@ function watchForClient(watch: StoredWatch, session: Session) {
 const flagFor = (session: Session) => session.role === "forer" ? "unreadF" : "unreadN";
 
 async function settingsSnapshot() {
-  const [apify, telegram, facebook, passwords] = await Promise.all([
+  const [apify, telegram, facebook, passwords, github] = await Promise.all([
     publicApifySettings(),
     publicTelegramSettings(),
     publicFacebookSettings(),
     passwordInfo(),
+    publicGithubSettings(),
   ]);
-  return { apify, telegram, facebook, passwords };
+  return { apify, telegram, facebook, passwords, github };
 }
 
 export default async (request: Request, _context: Context) => {
@@ -95,7 +106,9 @@ export default async (request: Request, _context: Context) => {
 
     if (request.method === "GET") {
       const platform = asPlatform(new URL(request.url).searchParams.get("platform"));
-      const [watches, items, runStatus] = await Promise.all([readWatches(), readItems(platform), readIngestStatus(platform)]);
+      const [watches, items, runStatus, dispatched, canSearchNow] = await Promise.all([
+        readWatches(), readItems(platform), readIngestStatus(platform), lastDispatch(platform), hasGithubToken(),
+      ]);
       const visible = visibleWatches(watches, platform, session);
       const ids = new Set(visible.map((watch) => watch.id));
       return json({
@@ -104,6 +117,8 @@ export default async (request: Request, _context: Context) => {
         watches: visible.map((watch) => watchForClient(watch, session)),
         tweets: items.filter((item) => ids.has(item.w)).map((item) => itemForClient(item, session)),
         runStatus,
+        lastDispatchAt: dispatched?.at ?? null,
+        canSearchNow,
       });
     }
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -133,6 +148,25 @@ export default async (request: Request, _context: Context) => {
 
     if (action === "runCheck") {
       return json({ queued: true, mode: "github-schedule" });
+    }
+
+    // "Search now": either user may press it; a short cooldown keeps it from piling up runs.
+    if (action === "searchNow") {
+      if (!(await hasGithubToken())) {
+        throw new HttpError(409, session.role === "forer"
+          ? "כדי להפעיל חיפוש מהאתר צריך לחבר את GitHub. אפשר לעשות את זה בלשונית הגדרות."
+          : "החיפוש הידני עוד לא הוגדר. החיפוש האוטומטי ממשיך כרגיל.");
+      }
+      if (platform === "facebook" && !(await publicFacebookSettings()).configured) {
+        throw new HttpError(409, "לא הוגדר חשבון פייסבוק לסריקה.");
+      }
+      const last = await lastDispatch(platform);
+      const wait = last ? last.at + MANUAL_COOLDOWN_MS[platform] - Date.now() : 0;
+      if (wait > 0) {
+        return json({ started: false, alreadyRunning: true, startedAt: last!.at, waitSeconds: Math.ceil(wait / 1000) });
+      }
+      await dispatchWorkflow(platform, "manual");
+      return json({ started: true, startedAt: Date.now() });
     }
 
     /* ---------- everything below is Forer's ---------- */
@@ -265,6 +299,16 @@ export default async (request: Request, _context: Context) => {
 
     if (action === "clearFacebookAccount") {
       await clearFacebookCredentials();
+      return json(await settingsSnapshot());
+    }
+
+    if (action === "saveGithubToken") {
+      await saveGithubToken(cleanGithubToken(payload.token));
+      return json(await settingsSnapshot());
+    }
+
+    if (action === "clearGithubToken") {
+      await clearGithubToken();
       return json(await settingsSnapshot());
     }
 

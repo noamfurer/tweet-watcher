@@ -18,15 +18,14 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const jitter = (min, max) => wait(min + Math.random() * (max - min));
 const log = (message) => console.log(`[facebook] ${message}`);
 
+/** Automatic searches run 06:00–23:00 Israel time, every day. */
 function isIsraelActivityWindow(now = new Date()) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', weekday: 'short', hour: '2-digit', hour12: false })
-      .formatToParts(now).map((part) => [part.type, part.value]),
-  );
-  const day = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[parts.weekday] ?? 6;
-  const hour = Number(parts.hour) % 24;
-  return (day <= 4 && hour >= 7 && hour < 23) || (day >= 5 && hour >= 7 && hour < 16);
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(now)) % 24;
+  return hour >= 6 && hour < 23;
 }
+
+/** GitHub's own schedule is a backup for the site's: it skips when a search ran recently. */
+const BACKUP_SKIP_MS = 40 * 60_000;
 
 /* ---------- bridge to the site ---------- */
 
@@ -328,7 +327,11 @@ async function main() {
     log('outside the Israel activity window; skipped');
     return;
   }
-  const { watches = [], credentials } = await callSite('GET');
+  const { watches = [], credentials, lastRunAt = null } = await callSite('GET');
+  if (!manual && lastRunAt && Date.now() - lastRunAt < BACKUP_SKIP_MS) {
+    log('a search ran recently; this backup run is skipped');
+    return;
+  }
   if (!Array.isArray(watches) || watches.length === 0) {
     log('no active Facebook watches');
     return;

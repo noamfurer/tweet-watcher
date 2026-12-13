@@ -217,3 +217,5 @@ td code { color: #555149; font-size: 11px; }
   .settings-stack { padding: 12px; }
   .segmented.compact { margin: 0; }
 }
+.pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }

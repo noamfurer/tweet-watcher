@@ -50,6 +50,10 @@ export interface Board {
   watches: WatchRow[];
   tweets: TweetRow[];
   runStatus?: RunStatus | null;
+  /** When the site last asked GitHub to search this board. */
+  lastDispatchAt?: number | null;
+  /** A GitHub token is saved, so "search now" and the reliable schedule work. */
+  canSearchNow?: boolean;
 }
 
 export interface WatchDraft {
@@ -104,4 +108,15 @@ export interface AllSettings {
   telegram: TelegramSettings;
   facebook: FacebookSettings;
   passwords: { forerUpdatedAt: number | null; noamUpdatedAt: number | null };
+  github: GithubSettings;
+}
+
+export interface GithubSettings {
+  configured: boolean;
+  login: string | null;
+  last4: string | null;
+  updatedAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  lastDispatch: Partial<Record<Platform, { at: number; reason: "schedule" | "manual" }>>;
 }

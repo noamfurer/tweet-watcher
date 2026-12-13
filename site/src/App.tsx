@@ -36,7 +36,6 @@ export const TERMS: Record<Platform, {
   empty: string;
   cadence: string;
   everyMinutes: number;
-  atMinute: number;
 }> = {
   x: {
     board: "לוח טוויטר",
@@ -46,9 +45,8 @@ export const TERMS: Record<Platform, {
     original: "הציוץ המקורי",
     search: "חיפוש בציוצים",
     empty: "אין ציוצים חדשים במעקב הזה",
-    cadence: "בדיקה אוטומטית כל כ-15 דקות בשעות הפעילות לפי שעון ישראל",
+    cadence: "בדיקה אוטומטית כל 15 דקות, בין 06:00 ל-23:00",
     everyMinutes: 15,
-    atMinute: 0,
   },
   facebook: {
     board: "לוח פייסבוק",
@@ -58,9 +56,8 @@ export const TERMS: Record<Platform, {
     original: "הפוסט המקורי",
     search: "חיפוש בפוסטים",
     empty: "אין פוסטים חדשים במעקב הזה",
-    cadence: "בדיקה אוטומטית פעם בשעה בשעות הפעילות לפי שעון ישראל",
+    cadence: "בדיקה אוטומטית פעם בשעה, בין 06:00 ל-23:00",
     everyMinutes: 60,
-    atMinute: 17,
   },
 };
 
@@ -70,15 +67,44 @@ function ago(now: number, then: number) {
   if (minutes < 1) return "עכשיו";
   if (minutes < 60) return `לפני ${minutes} דק׳`;
   const hours = Math.round(minutes / 60);
+  if (hours === 1) return "לפני שעה";
+  if (hours === 2) return "לפני שעתיים";
   if (hours < 24) return `לפני ${hours} שעות`;
   return `לפני ${Math.round(hours / 24)} ימים`;
 }
 
-function nextAutomaticRun(now: number, platform: Platform) {
-  const { everyMinutes, atMinute } = TERMS[platform];
-  const minute = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", minute: "2-digit" }).format(new Date(now)));
-  const wait = ((atMinute - minute) % everyMinutes + everyMinutes) % everyMinutes || everyMinutes;
-  return { at: now + wait * 60_000, wait };
+const ACTIVE_FROM_HOUR = 6;
+const ACTIVE_UNTIL_HOUR = 23;
+const TICK_MS = 5 * 60_000;
+
+function israelHour(at: number) {
+  return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", hour12: false }).format(new Date(at))) % 24;
+}
+
+/** The next search: one interval after the last check, on the site's 5-minute tick, never 23:00-06:00. */
+export function nextAutomaticRun(now: number, platform: Platform, lastCheck: number) {
+  const interval = TERMS[platform].everyMinutes * 60_000;
+  let at = Math.max(lastCheck ? lastCheck + interval : now, now);
+  at = Math.ceil(at / TICK_MS) * TICK_MS;
+  const hour = israelHour(at);
+  if (hour >= ACTIVE_UNTIL_HOUR || hour < ACTIVE_FROM_HOUR) {
+    // Move forward to the next 06:00 in Israel.
+    while (israelHour(at) !== ACTIVE_FROM_HOUR) at += 15 * 60_000;
+    // Israel's offset is whole hours, so the top of the UTC hour is 06:00 there.
+    at = Math.floor(at / 3_600_000) * 3_600_000;
+    return { at, quiet: true, minutes: Math.round((at - now) / 60_000) };
+  }
+  return { at, quiet: false, minutes: Math.max(0, Math.round((at - now) / 60_000)) };
+}
+
+function nextRunText(now: number, next: ReturnType<typeof nextAutomaticRun>) {
+  if (next.quiet) {
+    const sameDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date(now))
+      === new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date(next.at));
+    return `${sameDay ? "היום" : "מחר"} ב-${timeIL(next.at)} (אין חיפוש בין 23:00 ל-06:00)`;
+  }
+  if (next.minutes <= 1) return "בדקות הקרובות";
+  return `${timeIL(next.at)} (בעוד ${next.minutes} דק׳)`;
 }
 
 function initials(name: string) {
@@ -236,6 +262,8 @@ function Monitor({ role, name, onLock }: { role: Role; name: string; onLock: () 
   const [draft, setDraft] = useState<WatchDraft | null>(null);
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
+  /** When "search now" was pressed on each board, until its results arrive. */
+  const [searching, setSearching] = useState<Partial<Record<Platform, number>>>({});
   const terms = TERMS[platform];
 
   const load = useCallback(async (quiet = false) => {
@@ -307,7 +335,38 @@ function Monitor({ role, name, onLock }: { role: Role; name: string; onLock: () 
 
   const stamps = board.watches.map((watch) => watch.lastCheck).filter(Boolean);
   const lastCheck = stamps.length ? Math.max(...stamps) : 0;
-  const next = nextAutomaticRun(now, platform);
+  const next = nextAutomaticRun(now, platform, lastCheck);
+  const searchingSince = searching[platform];
+  const isSearching = Boolean(searchingSince && lastCheck < searchingSince && now - searchingSince < 8 * 60_000);
+
+  // While a requested search runs, check for its results every 20 seconds.
+  useEffect(() => {
+    if (!isSearching) return;
+    const timer = window.setInterval(() => { void load(true); setNow(Date.now()); }, 20_000);
+    return () => clearInterval(timer);
+  }, [isSearching, load]);
+
+  useEffect(() => {
+    if (searchingSince && lastCheck >= searchingSince) {
+      setSearching((current) => ({ ...current, [platform]: undefined }));
+      setNotice(`החיפוש הסתיים. הלוח עודכן.`);
+    }
+  }, [lastCheck, platform, searchingSince]);
+
+  async function searchNow() {
+    setNotice("");
+    try {
+      const result = await action("searchNow") as { started?: boolean; alreadyRunning?: boolean; startedAt?: number };
+      const startedAt = result.startedAt ?? Date.now();
+      setSearching((current) => ({ ...current, [platform]: startedAt }));
+      setNow(Date.now());
+      setNotice(result.started
+        ? `החיפוש ב${terms.board} התחיל. התוצאות יופיעו כאן בעוד כ-${platform === "facebook" ? "3 עד 5" : "2 עד 4"} דקות.`
+        : "חיפוש כבר התחיל לפני רגע. התוצאות יופיעו כאן בקרוב.");
+    } catch {
+      // The reason is already shown by action().
+    }
+  }
 
   async function refresh() {
     setNotice("");
@@ -379,7 +438,7 @@ function Monitor({ role, name, onLock }: { role: Role; name: string; onLock: () 
             </div>
             <div className="status-block">
               <span>הבדיקה הבאה</span>
-              <b>{timeIL(next.at)} (בעוד {next.wait} דק׳)</b>
+              <b>{isSearching ? "מחפש עכשיו..." : nextRunText(now, next)}</b>
             </div>
             <div className="search-box">
               <Search size={15} />
@@ -393,8 +452,12 @@ function Monitor({ role, name, onLock }: { role: Role; name: string; onLock: () 
             <button className="button ghost" disabled={busy} onClick={() => void action("setManyUnread", { unread: false })}>
               <Check size={15} /> סמן הכל כנקרא
             </button>
-            <button className="button dark" disabled={busy} onClick={() => void refresh()}>
+            <button className="button ghost" disabled={busy} onClick={() => void refresh()} title="טעינה מחדש של הלוח">
               <RefreshCw size={15} className={busy ? "spin" : ""} /> רענון
+            </button>
+            <button className="button dark" disabled={busy || isSearching} onClick={() => void searchNow()}
+              title={board.canSearchNow ? `הפעלת חיפוש ${terms.items} עכשיו` : "דורש חיבור ל-GitHub בהגדרות"}>
+              <Search size={15} className={isSearching ? "pulse" : ""} /> {isSearching ? "מחפש..." : "חפש עכשיו"}
             </button>
           </div>
         )}
