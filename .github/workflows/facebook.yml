@@ -1,0 +1,35 @@
+name: facebook-watcher
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - 'src/facebook-sync.mjs'
+      - '.github/workflows/facebook.yml'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: facebook-watcher
+  cancel-in-progress: false
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install browser
+        run: |
+          npm install --no-save --no-package-lock playwright@1.66.0
+          npx playwright install --with-deps chromium
+      - name: Search Facebook
+        run: node src/facebook-sync.mjs
