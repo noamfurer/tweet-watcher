@@ -43,7 +43,8 @@ export async function runIngest(watchId?: string | null) {
             handle: tweet.handle,
             text: tweet.body,
             ts: new Date(tweet.postedAt).getTime(),
-            unread: true,
+            unreadF: true,
+            unreadN: true,
             media: tweet.media,
             url: tweet.url,
           });

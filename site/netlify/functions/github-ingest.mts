@@ -25,7 +25,7 @@ export default async (request: Request, _context: Context) => {
     await requireGithubOidc(request);
     if (request.method === "GET") {
       const watches = (await readWatches())
-        .filter((watch) => watch.active)
+        .filter((watch) => watch.active && watch.platform === "x")
         .sort((a, b) => a.position - b.position)
         .slice(0, 12)
         .map(({ id, type, query }) => ({ id, type, query }));
@@ -38,7 +38,7 @@ export default async (request: Request, _context: Context) => {
       if (!Array.isArray(body.results)) return json({ error: "Invalid results" }, 400);
       const report = cleanReport(body.apify);
       if (report) await recordApifyRun(report);
-      return json(await ingestExternalResults(body.results));
+      return json(await ingestExternalResults(body.results, "x"));
     }
     return json({ error: "Method not allowed" }, 405);
   } catch (error) {

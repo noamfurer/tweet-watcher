@@ -3,19 +3,27 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { getRuntimeSecrets } from "./runtime-secrets.mts";
 
 export type WatchType = "keyword" | "user";
+export type Platform = "x" | "facebook";
+export type Role = "forer" | "noam";
 
 export interface StoredWatch {
   id: string;
+  platform: Platform;
   type: WatchType;
   title: string;
   query: string;
   exclude: string[];
   active: boolean;
+  /** Send each new item of this watch to the Telegram bot. */
+  telegram: boolean;
+  /** Visible on Noam Adi's board. */
+  shared: boolean;
   position: number;
   lastCheck: number;
   lastError: string | null;
 }
 
+/** One collected item: a tweet on the X board, a post on the Facebook board. */
 export interface StoredTweet {
   id: string;
   w: string;
@@ -24,7 +32,10 @@ export interface StoredTweet {
   handle: string;
   text: string;
   ts: number;
-  unread: boolean;
+  /** Unread for Forer. */
+  unreadF: boolean;
+  /** Unread for Noam Adi. */
+  unreadN: boolean;
   media: boolean;
   url: string;
 }
@@ -89,21 +100,73 @@ export async function writeEncrypted(key: string, value: unknown) {
   await store().set(key, await encrypt(value), { metadata: { encrypted: true, version: 1 } });
 }
 
-export const readWatches = () => readEncrypted<StoredWatch[]>("watches.v1", []);
-export const writeWatches = (value: StoredWatch[]) => writeEncrypted("watches.v1", value);
-export const readTweets = () => readEncrypted<StoredTweet[]>("tweets.v1", []);
-export const writeTweets = (value: StoredTweet[]) => writeEncrypted("tweets.v1", value);
-export const readIngestStatus = () => readEncrypted<IngestStatus | null>("ingest-status.v1", null);
-export const writeIngestStatus = (value: IngestStatus) => writeEncrypted("ingest-status.v1", value);
+/** Older records have no platform/telegram/shared fields: they are X watches that Noam Adi already sees. */
+function normalizeWatch(raw: Partial<StoredWatch>): StoredWatch {
+  return {
+    id: String(raw.id),
+    platform: raw.platform === "facebook" ? "facebook" : "x",
+    type: raw.type === "user" ? "user" : "keyword",
+    title: String(raw.title ?? ""),
+    query: String(raw.query ?? ""),
+    exclude: Array.isArray(raw.exclude) ? raw.exclude.map(String) : [],
+    active: raw.active !== false,
+    telegram: raw.telegram === true,
+    shared: raw.shared !== false,
+    position: Number(raw.position ?? 0),
+    lastCheck: Number(raw.lastCheck ?? 0),
+    lastError: raw.lastError ?? null,
+  };
+}
 
-export async function acquireLease(seconds: number) {
+/** Older items carry a single `unread` flag; both users start from it. */
+function normalizeItem(raw: Partial<StoredTweet> & { unread?: boolean }): StoredTweet {
+  const legacy = raw.unread !== false;
+  return {
+    id: String(raw.id),
+    w: String(raw.w),
+    tweetId: String(raw.tweetId ?? ""),
+    name: String(raw.name ?? ""),
+    handle: String(raw.handle ?? ""),
+    text: String(raw.text ?? ""),
+    ts: Number(raw.ts ?? 0),
+    unreadF: typeof raw.unreadF === "boolean" ? raw.unreadF : legacy,
+    unreadN: typeof raw.unreadN === "boolean" ? raw.unreadN : legacy,
+    media: raw.media === true,
+    url: String(raw.url ?? ""),
+  };
+}
+
+export const ITEM_LIMIT = 1200;
+const itemKey = (platform: Platform) => platform === "facebook" ? "fb-posts.v1" : "tweets.v1";
+const statusKey = (platform: Platform) => platform === "facebook" ? "fb-ingest-status.v1" : "ingest-status.v1";
+const leaseKey = (platform: Platform) => platform === "facebook" ? "fb-lease.v1" : "lease.v1";
+
+export const readWatches = async () =>
+  (await readEncrypted<Partial<StoredWatch>[]>("watches.v1", [])).map(normalizeWatch);
+export const writeWatches = (value: StoredWatch[]) => writeEncrypted("watches.v1", value);
+
+export const readItems = async (platform: Platform) =>
+  (await readEncrypted<Partial<StoredTweet>[]>(itemKey(platform), [])).map(normalizeItem);
+export const writeItems = (platform: Platform, value: StoredTweet[]) =>
+  writeEncrypted(itemKey(platform), value.slice(0, ITEM_LIMIT));
+
+/** X board items (kept for the older ingest path). */
+export const readTweets = () => readItems("x");
+export const writeTweets = (value: StoredTweet[]) => writeItems("x", value);
+
+export const readIngestStatus = (platform: Platform = "x") =>
+  readEncrypted<IngestStatus | null>(statusKey(platform), null);
+export const writeIngestStatus = (value: IngestStatus, platform: Platform = "x") =>
+  writeEncrypted(statusKey(platform), value);
+
+export async function acquireLease(seconds: number, platform: Platform = "x") {
   const now = Date.now();
-  const current = await readEncrypted<{ until: number }>("lease.v1", { until: 0 });
+  const current = await readEncrypted<{ until: number }>(leaseKey(platform), { until: 0 });
   if (current.until > now) return false;
-  await writeEncrypted("lease.v1", { until: now + seconds * 1000 });
+  await writeEncrypted(leaseKey(platform), { until: now + seconds * 1000 });
   return true;
 }
 
-export async function releaseLease() {
-  await writeEncrypted("lease.v1", { until: 0 });
+export async function releaseLease(platform: Platform = "x") {
+  await writeEncrypted(leaseKey(platform), { until: 0 });
 }

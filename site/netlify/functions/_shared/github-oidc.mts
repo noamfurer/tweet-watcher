@@ -3,18 +3,23 @@ import { createPublicKey, verify, type JsonWebKey } from "node:crypto";
 const ISSUER = "https://token.actions.githubusercontent.com";
 const AUDIENCE = "urn:tweetdeckbha:github-ingest";
 const REPOSITORY = "noamfurer/tweet-watcher";
-const WORKFLOW_REF = `${REPOSITORY}/.github/workflows/watch.yml@refs/heads/main`;
+const workflowRef = (file: string) => `${REPOSITORY}/.github/workflows/${file}@refs/heads/main`;
+
+/** Each workflow gets its own audience, so a token minted for one bridge can't open the other. */
+export interface OidcTarget { audience: string; workflow: string }
+export const X_TARGET: OidcTarget = { audience: AUDIENCE, workflow: "watch.yml" };
+export const FACEBOOK_TARGET: OidcTarget = { audience: "urn:tweetdeckbha:facebook-ingest", workflow: "facebook.yml" };
 const JWKS_URL = `${ISSUER}/.well-known/jwks`;
 
 function decodeJson(value: string) {
   return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
-function includesAudience(value: unknown) {
-  return value === AUDIENCE || (Array.isArray(value) && value.includes(AUDIENCE));
+function includesAudience(value: unknown, audience: string) {
+  return value === audience || (Array.isArray(value) && value.includes(audience));
 }
 
-export async function requireGithubOidc(request: Request) {
+export async function requireGithubOidc(request: Request, target: OidcTarget = X_TARGET) {
   const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token) throw new Error("Unauthorized");
   const parts = token.split(".");
@@ -29,10 +34,10 @@ export async function requireGithubOidc(request: Request) {
   const nbf = Number(claims.nbf ?? 0);
   if (
     claims.iss !== ISSUER
-    || !includesAudience(claims.aud)
+    || !includesAudience(claims.aud, target.audience)
     || claims.repository !== REPOSITORY
     || claims.ref !== "refs/heads/main"
-    || claims.workflow_ref !== WORKFLOW_REF
+    || claims.workflow_ref !== workflowRef(target.workflow)
     || !["schedule", "workflow_dispatch", "push"].includes(String(claims.event_name ?? ""))
     || exp < now - 30
     || exp > now + 15 * 60

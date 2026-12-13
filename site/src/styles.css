@@ -182,3 +182,38 @@ td code { color: #555149; font-size: 11px; }
   .settings-status { grid-template-columns: 1fr; }
   .settings-row { flex-direction: column; }
 }
+
+/* ---------- two users, two boards ---------- */
+.user-chip { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; color: var(--muted); font-size: 12px; font-weight: 700; }
+.button.ghost.full { margin-top: 8px; }
+.flag-chip { display: inline-flex; align-items: center; gap: 3px; margin-inline-start: 6px; padding: 1px 6px; border-radius: 99px; color: var(--teal); background: var(--teal-soft); font-size: 10px; font-weight: 700; }
+.flag-chip.muted-chip { color: #7a756c; background: #eceae5; }
+.segmented.compact { flex: 0 0 auto; margin-inline-start: auto; margin-inline-end: 12px; }
+.segmented.compact button { flex: 0 0 auto; padding: 6px 14px; font-size: 12px; }
+.manage-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0; padding: 10px 20px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+.manage-hint svg { margin-inline-start: 8px; }
+.toggle { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #ddd8ce; border-radius: 99px; padding: 4px 10px; color: #7a756c; background: white; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.toggle.on { border-color: #bfe0d9; color: #23695f; background: #e8f7f3; }
+.table-empty { padding: 24px !important; color: var(--muted); text-align: center; }
+.settings-stack { display: grid; gap: 18px; padding: 20px; max-width: 820px; }
+.settings-stack .manage-card { margin: 0; }
+.settings-stack .settings-card { max-width: none; }
+.settings-form h3 { margin: 0 0 2px; font-family: Alef, sans-serif; font-size: 16px; }
+.settings-form > input { width: 100%; margin-bottom: 12px; border: 1px solid #d4cfc5; border-radius: 7px; background: white; color: #27251f; padding: 10px 11px; outline: none; }
+.settings-form > label { margin-top: 4px; }
+.settings-form > .button { margin-top: 4px; }
+.settings-form > small.settings-hint { display: block; margin: 0 0 12px; }
+.two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.steps { margin: 0 0 18px; padding-inline-start: 20px; color: #4a463f; font-size: 12.5px; line-height: 1.9; }
+.steps code { padding: 1px 5px; border-radius: 4px; background: #efede8; font-size: 11.5px; }
+.warning-box { margin: 0 0 16px; padding: 10px 13px; border: 1px solid #ecd9b8; border-radius: 8px; color: #7a5418; background: #fff8ea; font-size: 12px; line-height: 1.6; }
+@media (max-width: 899px) {
+  .brand-row { flex-wrap: wrap; gap: 12px; }
+  .tabs { order: 3; width: 100%; overflow-x: auto; }
+  .tabs button { flex: 1 0 auto; padding-inline: 10px; }
+}
+@media (max-width: 540px) {
+  .two-cols { grid-template-columns: 1fr; }
+  .settings-stack { padding: 12px; }
+  .segmented.compact { margin: 0; }
+}
