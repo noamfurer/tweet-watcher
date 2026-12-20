@@ -220,6 +220,38 @@ export function relativeTime(label, now = Date.now()) {
   return null;
 }
 
+/* ---------- relevance: keep only posts that really mention the search ---------- */
+
+function normalizeText(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .normalize('NFKC')
+    .replace(/[\u0591-\u05C7]/g, '') // Hebrew vowel and cantillation marks
+    .replace(/["'`׳״“”‘’]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * A post matches when every word of the search appears in its text or author.
+ * Commas, "OR" and "או" separate alternatives: "שטראוס, Strauss" matches either.
+ * Words are matched inside longer words, so Hebrew prefixes (ו, ה, ב, ל, מ, ש, כ) still match.
+ */
+export function matchesQuery(query, ...fields) {
+  const haystack = normalizeText(fields.join(' '));
+  if (!haystack.trim()) return false;
+  const groups = String(query ?? '')
+    .split(/,|\s+(?:OR|או)\s+/i)
+    .map((group) => normalizeText(group).split(' ').map((word) => word.replace(/^[-+]/, '')).filter((word) => word.length > 1 && !/^from:/.test(word)))
+    .filter((words) => words.length);
+  if (!groups.length) return true;
+  return groups.some((words) => words.every((word) => haystack.includes(word)));
+}
+
+/** The search text to type into Facebook: alternatives become separate searches. */
+export function searchTerms(query) {
+  return String(query ?? '').split(/,|\s+(?:OR|או)\s+/i).map((part) => part.trim()).filter(Boolean).slice(0, 3);
+}
+
 /* ---------- the browser part ---------- */
 
 async function isLoggedIn(context) {
@@ -273,13 +305,17 @@ export async function signIn(page, context, credentials) {
   return 'login-failed';
 }
 
-export async function searchWatch(page, watch, captured) {
-  captured.length = 0;
-  await page.goto(searchUrl(String(watch.query).trim()), { waitUntil: 'domcontentloaded', timeout: 45_000 });
+/** Runs one search term on the open page and returns the posts that match the watch. */
+async function searchOneTerm(page, term, watchQuery, capture) {
+  capture.term = term;
+  capture.texts.length = 0;
+  await page.goto(searchUrl(term), { waitUntil: 'domcontentloaded', timeout: 45_000 });
   await jitter(4000, 6500);
   const problem = classify(page.url(), await page.innerText('body').catch(() => ''));
   if (problem) return { problem };
   if (/\/login/i.test(page.url())) return { problem: 'login-failed' };
+  // Facebook sometimes sends a search back to the home feed; never harvest that.
+  if (!/\/search\//.test(new URL(page.url()).pathname)) return { problem: 'error' };
 
   for (let i = 0; i < 3; i += 1) {
     await page.mouse.wheel(0, 2200);
@@ -287,12 +323,13 @@ export async function searchWatch(page, watch, captured) {
   }
 
   const found = new Map();
+  // Page data. Anything unrelated that slips in is removed by the word check below.
   const embedded = await page.$$eval('script[type="application/json"]', (nodes) => nodes.map((node) => node.textContent || '')).catch(() => []);
   for (const text of embedded) {
     if (!text.includes('Story')) continue;
     try { storiesFromJson(JSON.parse(text), found); } catch { /* not JSON */ }
   }
-  for (const text of captured) for (const doc of parseJsonLines(text)) storiesFromJson(doc, found);
+  for (const text of capture.texts) for (const doc of parseJsonLines(text)) storiesFromJson(doc, found);
 
   let source = 'data';
   if (found.size === 0) {
@@ -312,13 +349,33 @@ export async function searchWatch(page, watch, captured) {
       });
     }
   }
-  // Zero posts is fine when Facebook says so; otherwise the page shape probably changed.
   const bodyText = await page.innerText('body').catch(() => '');
   const emptyResults = /לא מצאנו תוצאות|לא נמצאו תוצאות|We didn.t find any results|No results found/i.test(bodyText);
-  const posts = [...found.values()]
+  const all = [...found.values()];
+  const posts = all.filter((post) => matchesQuery(watchQuery, post.body, post.authorName));
+  return { posts, source, emptyResults, dropped: all.length - posts.length };
+}
+
+export async function searchWatch(page, watch, capture) {
+  const merged = new Map();
+  let source = 'data';
+  let emptyResults = false;
+  let dropped = 0;
+  const terms = searchTerms(watch.query);
+  for (let i = 0; i < terms.length; i += 1) {
+    if (i > 0) await jitter(5000, 9000);
+    const outcome = await searchOneTerm(page, terms[i], watch.query, capture);
+    if (outcome.problem) return outcome;
+    for (const post of outcome.posts) if (!merged.has(post.tweetId)) merged.set(post.tweetId, post);
+    if (outcome.source === 'page') source = 'page';
+    emptyResults ||= outcome.emptyResults;
+    dropped += outcome.dropped;
+  }
+  const posts = [...merged.values()]
     .map((post) => ({ ...post, postedAt: post.postedAt ?? new Date().toISOString() }))
     .slice(0, MAX_POSTS_PER_WATCH);
-  return { posts, source, emptyResults };
+  // Finding only unrelated posts counts as "no results", not as a broken page.
+  return { posts, source, emptyResults: emptyResults || dropped > 0, dropped };
 }
 
 async function main() {
@@ -352,11 +409,16 @@ async function main() {
     await context.addCookies(credentials.cookies).catch(() => log('saved session could not be restored'));
   }
   const page = await context.newPage();
-  const captured = [];
+  const capture = { term: '', texts: [] };
   page.on('response', async (response) => {
     if (!response.url().includes('/api/graphql')) return;
+    const term = capture.term;
+    let request = '';
+    try { request = decodeURIComponent((response.request().postData() || '').replace(/\+/g, ' ')); } catch { /* not form data */ }
+    // Only search queries: other page parts (feed, stories, notifications, ads) are ignored.
+    if (!term || !/Search/i.test(request)) return;
     const text = await response.text().catch(() => '');
-    if (text.includes('Story')) captured.push(text);
+    if (text.includes('Story') && capture.term === term) capture.texts.push(text);
   });
 
   const results = [];
@@ -372,14 +434,14 @@ async function main() {
         const watch = watches[index];
         if (index > 0) await jitter(6000, 12000);
         try {
-          const outcome = await searchWatch(page, watch, captured);
+          const outcome = await searchWatch(page, watch, capture);
           if (outcome.problem) {
             log(`[watch ${index + 1}/${watches.length}] stopped: ${outcome.problem}`);
             run = { ok: false, code: outcome.problem, detail: null };
             results.push(...watches.slice(index).map((rest) => ({ watchId: rest.id, error: outcome.problem })));
             break;
           }
-          log(`[watch ${index + 1}/${watches.length}] ${outcome.posts.length} post(s) via ${outcome.source}`);
+          log(`[watch ${index + 1}/${watches.length}] ${outcome.posts.length} post(s) via ${outcome.source}, ${outcome.dropped} unrelated dropped`);
           results.push(outcome.posts.length || outcome.emptyResults
             ? { watchId: watch.id, tweets: outcome.posts }
             : { watchId: watch.id, error: 'no-results' });

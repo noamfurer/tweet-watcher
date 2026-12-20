@@ -12,6 +12,7 @@ import {
 } from "./storage.mts";
 import { apifyErrorMessage } from "./apify-settings.mts";
 import { sendAlerts } from "./telegram.mts";
+import { matchesQuery } from "./relevance.mts";
 
 export interface ExternalTweet {
   tweetId: string;
@@ -122,6 +123,8 @@ export async function ingestExternalResults(input: ExternalWatchResult[], platfo
         const item = normalize(raw);
         if (!item) continue;
         if (excludes.some((value) => `${item.body} ${item.handle} ${item.authorName}`.toLowerCase().includes(value))) continue;
+        // Facebook search is loose; keep only posts that really mention the search.
+        if (platform === "facebook" && !matchesQuery(watch.query, item.body, item.authorName)) continue;
         additions.push({
           id: randomUUID(),
           w: watch.id,
@@ -139,7 +142,14 @@ export async function ingestExternalResults(input: ExternalWatchResult[], platfo
       updates.set(watch.id, { lastCheck: Date.now(), lastError: null });
     }
 
-    const seen = new Set(currentItems.map((item) => `${item.w}:${item.tweetId}`));
+    // Clear out unrelated posts collected before the word check existed.
+    const kept = platform === "facebook"
+      ? currentItems.filter((item) => {
+        const watch = watches.find((candidate) => candidate.id === item.w);
+        return !watch || matchesQuery(watch.query, item.text, item.name);
+      })
+      : currentItems;
+    const seen = new Set(kept.map((item) => `${item.w}:${item.tweetId}`));
     const fresh = additions.filter((item) => {
       const key = `${item.w}:${item.tweetId}`;
       if (seen.has(key)) return false;
@@ -147,7 +157,7 @@ export async function ingestExternalResults(input: ExternalWatchResult[], platfo
       return true;
     });
     await Promise.all([
-      writeItems(platform, [...fresh, ...currentItems].sort((a, b) => b.ts - a.ts)),
+      writeItems(platform, [...fresh, ...kept].sort((a, b) => b.ts - a.ts)),
       writeWatches(watches.map((watch) => ({ ...watch, ...(updates.get(watch.id) ?? {}) }))),
     ]);
 
